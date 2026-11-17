@@ -1,3 +1,4 @@
+import { canShareToMl } from '@aruna/shared';
 import type { FastifyInstance } from 'fastify';
 import type { PrintResult } from '../../printing/service';
 import { renderReturnReceipt, renderSaleReceipt } from '../../printing/receipts';
@@ -19,7 +20,10 @@ export async function printSale(
   const { db, settings, printer } = app.deps;
   const sale = await db.sale.findUniqueOrThrow({
     where: { id: saleId },
-    include: { lines: { orderBy: { lineNo: 'asc' } }, cashier: { select: { fullName: true } } },
+    include: {
+      lines: { orderBy: { lineNo: 'asc' }, include: { product: { select: { packSize: true } } } },
+      cashier: { select: { fullName: true } },
+    },
   });
   if (!opts.print) return { printed: false };
   const all = await settings.getAll();
@@ -36,6 +40,12 @@ export async function printSale(
       lines: sale.lines.map((l) => ({
         name: l.printName || l.name,
         isLoose: l.isLoose,
+        unitName: l.unitName,
+        // Part of a can shows its ml (0.5 of a 4 L can = 2000 ml).
+        ml:
+          l.isLoose && l.unitName !== 'L' && l.product.packSize
+            ? canShareToMl(l.qty, l.product.packSize).toString()
+            : null,
         qty: l.qty.toFixed(3),
         unitPrice: l.unitPrice.toFixed(2),
         rPrice: l.rPrice.toFixed(2),

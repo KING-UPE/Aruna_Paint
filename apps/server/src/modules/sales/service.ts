@@ -26,6 +26,7 @@ import { requireApproval } from '../../auth/approvals';
 import { autoCloseShift } from '../shifts/service';
 import { dateOnly, parseDateOnly } from '../../lib/json';
 import { priceLines, type PricedLine, type QuotedPrice } from './pricing';
+import { findMixPool } from '../mixpaint/service';
 
 /**
  * Bills attach to the shop's open day. Every PC is the same (no counters): the day opens by itself
@@ -145,7 +146,7 @@ async function takeStock(
         docNo: sale.no ?? '',
         lineId: line.id,
         userId: ctx.user.id,
-        label: line.isLoose ? `${line.code} (liters)` : line.code,
+        label: line.code,
       });
     } catch (err) {
       if (err instanceof DomainError) {
@@ -176,6 +177,7 @@ export async function completeSale(
     input.lines as SaleLineInput[],
     input.wholesale,
     extra.quoted,
+    settings.billing.looseChargePercent,
   );
   let priceApproverId: string | null = null;
   if (priced.some((p) => p.priceChanged)) {
@@ -269,7 +271,13 @@ export async function completeSale(
 /** F7 parks the current bill. Held bills don't reserve stock; it's checked again at payment. */
 export async function holdSale(tx: Tx, ctx: RequestContext, settings: Settings, raw: unknown) {
   const input = holdInputSchema.parse(raw);
-  const priced = await priceLines(tx, input.lines as SaleLineInput[], input.wholesale);
+  const priced = await priceLines(
+    tx,
+    input.lines as SaleLineInput[],
+    input.wholesale,
+    [],
+    settings.billing.looseChargePercent,
+  );
   const build = buildTotals(priced, settings);
   const before = input.heldSaleId ? await heldSnapshot(tx, input.heldSaleId) : null;
   if (input.heldSaleId)
@@ -330,10 +338,15 @@ export async function listHeld(tx: Tx, locationId: string) {
     where: { status: 'HELD', locationId },
     include: {
       cashier: { select: { fullName: true } },
-      lines: { orderBy: { lineNo: 'asc' } },
+      lines: {
+        orderBy: { lineNo: 'asc' },
+        include: { subProduct: { select: { product: { select: { type: true } } } } },
+      },
     },
     orderBy: { createdAt: 'desc' },
   });
+  // Liters of mix paint all come from the one MP stock, so they load back as MP.
+  const pool = await findMixPool(tx);
   return held.map((s) => ({
     id: s.id,
     kind: s.kind,
@@ -345,11 +358,12 @@ export async function listHeld(tx: Tx, locationId: string) {
     itemCount: s.itemCount,
     netTotal: s.netTotal.toFixed(2),
     /** Ready to load back into the billing screen. */
+    // Liters of mix paint come back as mix paint; part of a can comes back as that can.
     lines: s.lines.map((l) =>
-      l.isLoose
+      l.isLoose && l.subProduct.product.type === 'MIX'
         ? {
             kind: 'LOOSE' as const,
-            productId: l.productId,
+            productId: pool?.product.id ?? l.productId,
             liters: l.qty.toFixed(3),
             pricePerLiter: null,
           }
@@ -533,7 +547,13 @@ export async function convertQuotation(
 ) {
   const q = await tx.sale.findUnique({
     where: { id },
-    include: { lines: { orderBy: { lineNo: 'asc' } }, convertedTo: true },
+    include: {
+      lines: {
+        orderBy: { lineNo: 'asc' },
+        include: { subProduct: { select: { product: { select: { type: true } } } } },
+      },
+      convertedTo: true,
+    },
   });
   if (!q || q.kind !== 'QUOTATION' || q.status !== 'COMPLETED')
     throw new DomainError('NOT_FOUND', 'Quotation not found.');
@@ -543,7 +563,7 @@ export async function convertQuotation(
   const lines: SaleLineInput[] = [];
   const quoted: (QuotedPrice | null)[] = [];
   for (const [i, l] of q.lines.entries()) {
-    if (l.isLoose) {
+    if (l.isLoose && l.subProduct.product.type === 'MIX') {
       lines.push({
         kind: 'LOOSE',
         productId: l.productId,
@@ -583,6 +603,8 @@ export async function convertQuotation(
           })),
           l.qty,
           l.subProductId,
+          // Part of a can pours from an open can; whole cans come from full ones.
+          l.isLoose ? 'part' : l.qty.isInteger() ? 'whole' : 'any',
         );
       } catch (err) {
         if (err instanceof DomainError)

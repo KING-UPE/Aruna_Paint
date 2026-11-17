@@ -26,6 +26,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import { formatDate, formatMoney, formatQty } from '@aruna/shared';
+import { useModuleTint } from '@/lib/moduleTint';
 
 interface SalaryItem {
   id: string;
@@ -115,6 +116,7 @@ const MONTHS = [
 ];
 
 export function HrmPage() {
+  useModuleTint('hrm');
   const { me, can } = useAuth();
   const qc = useQueryClient();
   const today = new Date();

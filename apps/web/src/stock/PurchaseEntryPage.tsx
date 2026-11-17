@@ -35,6 +35,7 @@ import type { StockSearchItem, Supplier } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ProductForm } from './ProductForm';
 import { SupplierForm } from './SupplierForm';
+import { useModuleTint } from '@/lib/moduleTint';
 
 interface GrnProduct {
   id: string;
@@ -139,6 +140,7 @@ const PRICE_RULES = new Set(['DISCOUNT_ABOVE_LIMIT', 'PRICE_ABOVE_R_PRICE', 'BEL
 
 /** The GRN screen. Enter moves across the line; Enter on the last column starts a new line. */
 export function PurchaseEntryPage() {
+  useModuleTint('purchase');
   const { id } = useParams();
   const isNew = !id || id === 'new';
   const { can, me } = useAuth();

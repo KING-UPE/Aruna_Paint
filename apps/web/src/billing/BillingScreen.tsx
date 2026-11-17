@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import {
   batchPricing,
   billTotals,
+  isPartLine,
   mergeLines,
   newKey,
   priceBillLine,
@@ -34,6 +35,7 @@ import { OpenCanDialog, type OpenCanRequest } from './OpenCanDialog';
 import { PayDialog } from './PayDialog';
 import { MenuDialog } from './MenuDialog';
 import { setScreenBusy } from '@/lib/version';
+import { useModuleTint } from '@/lib/moduleTint';
 
 /**
  * The billing screen, built for one hand on the keyboard: type, Enter, repeat, then F10 to pay.
@@ -48,6 +50,8 @@ export function BillingScreen() {
   const entry = useRef<ItemEntryHandle>(null);
   const customerRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<BillMode>(can('billing.create') ? 'INVOICE' : 'QUOTATION');
+  useModuleTint(mode === 'INVOICE' ? 'invoice' : 'quotation');
+  const looseCharge = me?.settings.looseChargePercent ?? 20;
   const [wholesale, setWholesale] = useState(false);
   // "No discount": the whole bill at full price; turning it off gives each line its own back.
   const [noDiscount, setNoDiscount] = useState(false);
@@ -74,10 +78,10 @@ export function BillingScreen() {
   const priced = useMemo(
     () =>
       lines.map((l) => ({
-        ...priceBillLine(l, wholesale, noDiscount),
+        ...priceBillLine(l, wholesale, noDiscount, looseCharge),
         serverError: lineErrors[l.key] ?? null,
       })),
-    [lines, wholesale, noDiscount, lineErrors],
+    [lines, wholesale, noDiscount, lineErrors, looseCharge],
   );
   const totals = billTotals(priced);
   const hasErrors = priced.some((l) => l.error || l.serverError);
@@ -133,7 +137,7 @@ export function BillingScreen() {
    * are reported for the audit log: nothing rung up disappears without a trace.
    */
   const reportRemoved = (line: BillLine, qty: string, why: 'removed' | 'qty_lowered') => {
-    const p = priceBillLine({ ...line, qty }, wholesale, noDiscount);
+    const p = priceBillLine({ ...line, qty }, wholesale, noDiscount, looseCharge);
     void api
       .post('/api/sales/removed-lines', {
         why,
@@ -165,7 +169,7 @@ export function BillingScreen() {
       const body = JSON.stringify({
         why: 'removed',
         lines: u.lines.map((l) => {
-          const p = priceBillLine(l, u.wholesale, u.noDiscount);
+          const p = priceBillLine(l, u.wholesale, u.noDiscount, looseCharge);
           return {
             code: l.batch?.code ?? l.item.mix?.code ?? l.item.code,
             name: `${p.description} (bill left unpaid)`,
@@ -202,6 +206,10 @@ export function BillingScreen() {
   const bumpLineQty = (index: number, dir: 1 | -1) => {
     const line = lines[index];
     if (!line) return;
+    if (isPartLine(line)) {
+      toast.error('Part of a can: change its qty on the line, or delete it and type it again.');
+      return;
+    }
     const step = line.kind === 'LOOSE' ? D('0.5') : D(1);
     const next = D(line.qty).plus(step.times(dir));
     if (!next.greaterThan(0)) return;
@@ -240,8 +248,20 @@ export function BillingScreen() {
       toast.error('Quantity must be greater than 0.');
       return false;
     }
-    if (line.kind === 'BATCH' && !line.item.unit.allowsDecimal && !val.isInteger()) {
-      toast.error('This item only allows whole unit quantities.');
+    if (isPartLine(line)) {
+      // Part of a can stays part of a can (whole cans go on their own line).
+      if (!val.lessThan(1) || val.decimalPlaces() > 3) {
+        toast.error(
+          'Part of a can is less than 1 (up to 3 decimals). Add whole cans as their own line.',
+        );
+        return false;
+      }
+    } else if (line.kind === 'BATCH' && !line.item.unit.allowsDecimal && !val.isInteger()) {
+      toast.error(
+        line.item.packSize
+          ? 'Whole cans here; type part of a can (0.5) in the item row as its own line.'
+          : 'This item only allows whole unit quantities.',
+      );
       return false;
     }
     if (line.kind === 'BATCH' && line.batch) {
@@ -271,7 +291,7 @@ export function BillingScreen() {
   const updateLineDiscount = (index: number, rawDiscount: string): boolean => {
     const line = lines[index];
     if (!line) return false;
-    if (wholesale || noDiscount || line.kind === 'LOOSE') return false;
+    if (wholesale || noDiscount || line.kind === 'LOOSE' || isPartLine(line)) return false;
 
     const trimmed = rawDiscount.trim().replace('%', '').trim();
     if (trimmed === '' || trimmed === '0' || trimmed === '0.00') {
@@ -524,7 +544,7 @@ export function BillingScreen() {
   return (
     <div className="flex h-full flex-col">
       <header
-        className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border bg-surface px-4 py-2.5"
+        className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border bg-tint px-4 py-2.5"
         onKeyDown={arrowNav}
       >
         <button
@@ -595,6 +615,7 @@ export function BillingScreen() {
             existing={lines}
             onAdd={onAdd}
             onEmptyKey={onEmptyKey}
+            looseChargePercent={looseCharge}
             onOpenCan={(item, litersNeeded) =>
               new Promise((resolve) => setOpenCan({ item, litersNeeded, resolve }))
             }
@@ -919,7 +940,7 @@ function BillLineRow({
       </td>
       <td className="num py-2 text-muted align-middle">{formatMoney(line.unitPrice)}</td>
       <td className="w-28 py-2 align-middle">
-        {wholesale || noDiscount || line.kind === 'LOOSE' ? (
+        {wholesale || noDiscount || line.kind === 'LOOSE' || isPartLine(line) ? (
           <div className="text-center text-muted">0%</div>
         ) : (
           <div className="flex flex-col items-center justify-center">

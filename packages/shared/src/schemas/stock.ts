@@ -95,12 +95,9 @@ export const productInputSchema = z.object({
   piecesPerBox: z.number().int().min(1).max(10000).default(1),
   reorderLevel: qtyOrZeroSchema.default('0.000'),
   reorderQty: qtyOrZeroSchema.default('0.000'),
-  allowLooseSale: z.boolean().default(false),
-  /** Link this size to an existing mix paint item instead of making a new one. */
-  mixProductId: idSchema.nullable().optional(),
   trackExpiry: z.boolean().default(false),
   active: z.boolean().default(true),
-  /** Changing a main code renames its sub-product and mix paint codes after a confirmation. */
+  /** Changing a main code renames its sub-product codes after a confirmation. */
   confirmCodeChange: z.boolean().optional(),
 });
 export type ProductInput = z.input<typeof productInputSchema>;

@@ -31,8 +31,6 @@ function toForm(p?: ProductSummary): FormIn {
     piecesPerBox: p?.piecesPerBox ?? 1,
     reorderLevel: p?.reorderLevel ?? '0',
     reorderQty: p?.reorderQty ?? '0',
-    allowLooseSale: p?.allowLooseSale ?? false,
-    mixProductId: p?.mixProduct?.id ?? null,
     trackExpiry: p?.trackExpiry ?? false,
     active: p?.active ?? true,
   };
@@ -40,7 +38,8 @@ function toForm(p?: ProductSummary): FormIn {
 
 /**
  * Main product fields: code (old code on import, otherwise the next 5 digits), names, category,
- * brand, unit, pack size, boxes, reorder level and qty, loose sale and mix paint link, expiry.
+ * brand, unit, pack size (a can with liters per can also sells in part), boxes, reorder level
+ * and qty, expiry.
  */
 export function ProductForm({
   open,
@@ -62,7 +61,6 @@ export function ProductForm({
     defaultValues: toForm(product),
   });
   const [confirm, setConfirm] = useState<string | null>(null);
-  const loose = form.watch('allowLooseSale');
   const unitId = form.watch('unitId');
   const units = useValues('units');
   const selectedUnit = units.data?.items.find((u) => u.id === unitId);
@@ -81,12 +79,6 @@ export function ProductForm({
     }
     prevIsCan.current = isCan;
   }, [isCan, form]);
-  const mixItems = useQuery({
-    queryKey: ['products', 'mix-list'],
-    queryFn: () =>
-      api.get<Page<StockListItem>>(`/api/products${qs({ type: 'MIX', pageSize: 200 })}`),
-    enabled: open && loose,
-  });
 
   useEffect(() => {
     if (open) {
@@ -253,42 +245,12 @@ export function ProductForm({
         </Field>
         <div className="flex flex-col justify-end gap-2 pb-1 sm:col-span-2">
           <label className="flex items-center gap-2 text-sm">
-            <Checkbox {...form.register('allowLooseSale')} /> Sold loose from mix paint
-          </label>
-          <label className="flex items-center gap-2 text-sm">
             <Checkbox {...form.register('trackExpiry')} /> Track expiry
           </label>
           <label className="flex items-center gap-2 text-sm">
             <Checkbox {...form.register('active')} /> Active
           </label>
         </div>
-        {loose ? (
-          <Field
-            label="Mix paint item"
-            hint="Leave as new to make MP-<code>; or link this size to an existing one."
-            className="sm:col-span-2"
-          >
-            <Controller
-              control={form.control}
-              name="mixProductId"
-              render={({ field }) => (
-                <Select
-                  value={field.value ?? ''}
-                  onChange={(ev) => field.onChange(ev.target.value || null)}
-                >
-                  <option value="">
-                    {product?.mixProduct ? product.mixProduct.code : 'New mix paint item'}
-                  </option>
-                  {(mixItems.data?.items ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.code} · {m.name}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            />
-          </Field>
-        ) : null}
         <Field label="Description" className="sm:col-span-2">
           <Textarea rows={2} {...form.register('description')} />
         </Field>

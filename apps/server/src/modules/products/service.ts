@@ -28,7 +28,6 @@ const productInclude = {
   brand: true,
   unit: true,
   buyingUnit: true,
-  mixProduct: { include: { subProducts: true } },
 } satisfies Prisma.ProductInclude;
 
 type ProductRow = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
@@ -62,7 +61,7 @@ export function paintNameWithoutSize(name: string): string {
   return stripped || name;
 }
 
-async function litersUnit(tx: Tx) {
+export async function litersUnit(tx: Tx) {
   const unit = await tx.unit.findFirst({ where: { nameKey: 'l', active: true } });
   if (!unit)
     throw new DomainError(
@@ -73,73 +72,6 @@ async function litersUnit(tx: Tx) {
   return unit;
 }
 
-/** A product sold loose gets a mix paint item counted in liters: 20001 feeds MP-20001. */
-export async function ensureMixProduct(
-  tx: Tx,
-  product: {
-    id: string;
-    code: string;
-    name: string;
-    brandId: string | null;
-    categoryId: string | null;
-    mixProductId?: string | null;
-  },
-) {
-  if (product.mixProductId) {
-    const existing = await tx.product.findUnique({
-      where: { id: product.mixProductId },
-      include: { subProducts: true },
-    });
-    if (existing) return existing;
-  }
-  const code = mixPaintCode(product.code);
-  let mix = await tx.product.findUnique({
-    where: { codeKey: codeKey(code) },
-    include: { subProducts: true },
-  });
-  if (!mix) {
-    const unit = await litersUnit(tx);
-    const name = `${paintNameWithoutSize(product.name)} (Mix Paint)`;
-    mix = await tx.product.create({
-      data: {
-        code,
-        codeKey: codeKey(code),
-        name,
-        nameKey: nameKey(name),
-        printName: `${name.slice(0, 30)}`,
-        type: 'MIX',
-        unitId: unit.id,
-        brandId: product.brandId,
-        categoryId: product.categoryId,
-        active: true,
-      },
-      include: { subProducts: true },
-    });
-    await tx.subProduct.create({
-      data: { productId: mix.id, seq: 0, code, codeKey: codeKey(code), name, active: true },
-    });
-    await refreshSearchText(tx, mix.id);
-  }
-  await tx.product.update({
-    where: { id: product.id },
-    data: { mixProductId: mix.id },
-  });
-  return mix;
-}
-
-async function createMixItem(
-  tx: Tx,
-  product: {
-    id: string;
-    code: string;
-    name: string;
-    brandId: string | null;
-    categoryId: string | null;
-  },
-) {
-  return ensureMixProduct(tx, product);
-}
-
 async function assertRefs(
   tx: Tx,
   input: {
@@ -147,7 +79,6 @@ async function assertRefs(
     brandId?: string | null;
     unitId: string;
     buyingUnitId?: string | null;
-    mixProductId?: string | null;
   },
 ) {
   if (input.categoryId && !(await tx.category.findUnique({ where: { id: input.categoryId } }))) {
@@ -160,11 +91,6 @@ async function assertRefs(
     throw new DomainError('VALIDATION', 'Unknown unit.', 'unitId');
   if (input.buyingUnitId && !(await tx.unit.findUnique({ where: { id: input.buyingUnitId } }))) {
     throw new DomainError('VALIDATION', 'Unknown buying unit.', 'buyingUnitId');
-  }
-  if (input.mixProductId) {
-    const mix = await tx.product.findUnique({ where: { id: input.mixProductId } });
-    if (!mix || mix.type !== 'MIX')
-      throw new DomainError('VALIDATION', 'Pick a mix paint item (MP-).', 'mixProductId');
   }
 }
 
@@ -182,13 +108,6 @@ export async function createProduct(tx: Tx, actor: ActorRef, raw: unknown) {
       { code: string }[]
     >`SELECT code FROM products WHERE code ~ '^[0-9]{5}$'`;
     code = nextMainCode(rows.map((r) => r.code));
-  }
-  if (input.allowLooseSale && !input.packSize) {
-    throw new DomainError(
-      'VALIDATION',
-      'A product sold loose needs its pack size in liters.',
-      'packSize',
-    );
   }
   const similar = await tx.product.findFirst({
     where: { nameKey: nameKey(input.name), type: 'STANDARD' },
@@ -209,15 +128,10 @@ export async function createProduct(tx: Tx, actor: ActorRef, raw: unknown) {
       piecesPerBox: input.piecesPerBox,
       reorderLevel: input.reorderLevel,
       reorderQty: input.reorderQty,
-      allowLooseSale: input.allowLooseSale,
       trackExpiry: input.trackExpiry,
       active: input.active,
     },
   });
-  if (input.allowLooseSale) {
-    const mixId = input.mixProductId ?? (await createMixItem(tx, product)).id;
-    await tx.product.update({ where: { id: product.id }, data: { mixProductId: mixId } });
-  }
   await refreshSearchText(tx, product.id);
   const out = await getProduct(tx, product.id, { canSeeCost: true });
   await audit(tx, actor, {
@@ -260,20 +174,6 @@ export async function updateProduct(tx: Tx, actor: ActorRef, id: string, raw: un
       );
     }
   }
-  if (input.allowLooseSale && !(input.packSize ?? before.packSize)) {
-    throw new DomainError(
-      'VALIDATION',
-      'A product sold loose needs its pack size in liters.',
-      'packSize',
-    );
-  }
-  if (before.type === 'MIX' && input.allowLooseSale) {
-    throw new DomainError(
-      'VALIDATION',
-      'A mix paint item is already sold loose.',
-      'allowLooseSale',
-    );
-  }
   const data = {
     code,
     codeKey: codeKey(code),
@@ -289,7 +189,6 @@ export async function updateProduct(tx: Tx, actor: ActorRef, id: string, raw: un
     piecesPerBox: input.piecesPerBox,
     reorderLevel: input.reorderLevel,
     reorderQty: input.reorderQty,
-    allowLooseSale: before.type === 'MIX' ? false : input.allowLooseSale,
     trackExpiry: input.trackExpiry,
     active: input.active,
   };
@@ -342,19 +241,6 @@ export async function updateProduct(tx: Tx, actor: ActorRef, id: string, raw: un
       }
     }
   }
-  if (data.allowLooseSale && !before.mixProductId) {
-    const mixId =
-      input.mixProductId ?? (await createMixItem(tx, { ...before, code, name: input.name })).id;
-    await tx.product.update({ where: { id }, data: { mixProductId: mixId } });
-  } else if (
-    data.allowLooseSale &&
-    input.mixProductId &&
-    input.mixProductId !== before.mixProductId
-  ) {
-    await tx.product.update({ where: { id }, data: { mixProductId: input.mixProductId } });
-  } else if (!data.allowLooseSale && before.mixProductId) {
-    await tx.product.update({ where: { id }, data: { mixProductId: null } });
-  }
   // Sub-products copied their name from the main product; keep untouched copies in step.
   if (input.name !== before.name) {
     await tx.subProduct.updateMany({
@@ -405,10 +291,6 @@ function productOut(p: ProductRow) {
     piecesPerBox: p.piecesPerBox,
     reorderLevel: p.reorderLevel.toFixed(3),
     reorderQty: p.reorderQty.toFixed(3),
-    allowLooseSale: p.allowLooseSale,
-    mixProduct: p.mixProduct
-      ? { id: p.mixProduct.id, code: p.mixProduct.code, name: p.mixProduct.name }
-      : null,
     trackExpiry: p.trackExpiry,
     active: p.active,
   };
@@ -478,22 +360,9 @@ export async function getProduct(tx: Tx, id: string, opts: { canSeeCost: boolean
     orderBy: { seq: 'asc' },
   });
   const locations = await locationNames(tx);
-  const feeders =
-    p.type === 'MIX'
-      ? await tx.product.findMany({
-          where: { mixProductId: id },
-          select: { id: true, code: true, name: true, packSize: true },
-        })
-      : [];
   return {
     product: productOut(p),
     subProducts: subs.map((s) => subProductOut(s, opts.canSeeCost, locations)),
-    feeders: feeders.map((f) => ({
-      id: f.id,
-      code: f.code,
-      name: f.name,
-      packSize: f.packSize?.toFixed(3) ?? null,
-    })),
   };
 }
 
@@ -1017,8 +886,6 @@ export async function renameProduct(tx: Tx, actor: ActorRef, id: string, raw: un
     piecesPerBox: before.piecesPerBox,
     reorderLevel: before.reorderLevel.toFixed(3),
     reorderQty: before.reorderQty.toFixed(3),
-    allowLooseSale: before.allowLooseSale,
-    mixProductId: before.mixProductId,
     trackExpiry: before.trackExpiry,
     active: before.active,
     confirmCodeChange: input.confirmCodeChange,

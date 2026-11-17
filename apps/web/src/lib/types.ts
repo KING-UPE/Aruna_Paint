@@ -24,6 +24,8 @@ export interface Me {
     screenLock: boolean;
     timeFormat: '12h' | '24h';
     quotationValidityDays: number;
+    /** Loose charge on part of a can, in percent (20 = the price plus 20%). */
+    looseChargePercent: number;
   };
   appearance: AppearanceSettings;
   mode: 'shop' | 'cloud';
@@ -69,8 +71,8 @@ export interface BillingItem {
   name: string;
   printName: string;
   unit: { name: string; allowsDecimal: boolean };
+  /** Liters per can: a can with one can be sold in part (0.5 = half a can, sold loose). */
   packSize: string | null;
-  allowLooseSale: boolean;
   matchedSubProductId: string | null;
   stockHere: string;
   stockElsewhere: string;
@@ -82,6 +84,7 @@ export interface BillingItem {
     qty: string;
   }[];
   batches: Batch[];
+  /** Set on the one mix paint stock (MP): sold by liters at its price per liter. */
   mix: {
     productId: string;
     subProductId: string;
@@ -225,8 +228,6 @@ export interface ProductSummary {
   piecesPerBox: number;
   reorderLevel: string;
   reorderQty: string;
-  allowLooseSale: boolean;
-  mixProduct: { id: string; code: string; name: string } | null;
   trackExpiry: boolean;
   active: boolean;
 }
@@ -268,7 +269,6 @@ export interface SubProduct {
 export interface ProductDetail {
   product: ProductSummary;
   subProducts: SubProduct[];
-  feeders: { id: string; code: string; name: string; packSize: string | null }[];
 }
 
 export interface StockSearchItem extends ProductSummary {

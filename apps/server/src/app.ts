@@ -28,6 +28,7 @@ import { valueRoutes } from './modules/values/routes';
 import { userRoutes } from './modules/users/routes';
 import { adminRoutes } from './modules/admin/routes';
 import { registerModuleRoutes } from './modules';
+import { setUpMixPoolAtStart } from './modules/mixpaint/service';
 
 /** sync_state key holding the online panel's PIN secret a shop took at its first link. */
 const PANEL_PIN_SECRET = 'pin_secret';
@@ -200,6 +201,7 @@ export async function buildApp(
   }
 
   if (!config.disableSchedulers && config.mode === 'shop') {
+    await setUpMixPoolAtStart(production, app.log);
     deps.backups.startScheduler();
     deps.sync?.start();
     await deps.updates.start();

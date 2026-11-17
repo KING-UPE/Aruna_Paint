@@ -635,7 +635,7 @@ export function BillDetail({ sale, actions }: { sale: SaleDetail; actions?: Reac
               <td className="num">{formatMoney(l.discountPerUnit)}</td>
               <td className="num">
                 {formatQty(l.qty)}
-                {l.isLoose ? ' L' : ''}
+                {l.isLoose ? ` ${l.unitName === 'L' ? 'L' : `${l.unitName}, loose`}` : ''}
               </td>
               <td className="num">{formatMoney(l.amount)}</td>
             </tr>

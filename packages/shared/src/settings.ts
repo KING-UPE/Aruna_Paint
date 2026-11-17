@@ -33,6 +33,11 @@ export const billingSettingsSchema = z.object({
   screenLock: z.boolean().default(true),
   idleLockMinutes: z.number().int().min(1).max(240).default(5),
   timeFormat: z.enum(['12h', '24h']).default('24h'),
+  /**
+   * Part of a can sells at its share of the can's price plus this loose charge (the shop's rule:
+   * 20%, so half of a Rs 1,000 can is Rs 600).
+   */
+  looseChargePercent: z.number().min(0).max(100).default(20),
 });
 
 export const closingSettingsSchema = z.object({

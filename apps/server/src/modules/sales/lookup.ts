@@ -24,10 +24,7 @@ export async function describeItems(
   const ids = hits.map((h) => h.id);
   const products = await tx.product.findMany({
     where: { id: { in: ids } },
-    include: {
-      unit: true,
-      mixProduct: { include: { subProducts: { orderBy: { seq: 'asc' }, take: 1 } } },
-    },
+    include: { unit: true, subProducts: { orderBy: { seq: 'asc' }, take: 1 } },
   });
   const batches = await tx.$queryRaw<
     {
@@ -69,8 +66,9 @@ export async function describeItems(
      WHERE sp.product_id = ANY(${ids}::uuid[]) AND b.location_id <> ${locationId}::uuid
        AND l.kind <> 'DAMAGED' AND l.active AND b.qty > 0
      ORDER BY sp.first_received_at ASC NULLS FIRST`;
+  // The one mix paint stock (MP) sells by liters at its price per liter.
   const mixIds = products.flatMap((p) =>
-    p.mixProduct?.subProducts[0] ? [p.mixProduct.subProducts[0].id] : [],
+    p.type === 'MIX' && p.subProducts[0] ? [p.subProducts[0].id] : [],
   );
   const mixStock = mixIds.length
     ? await tx.stockBalance.findMany({ where: { subProductId: { in: mixIds }, locationId } })
@@ -83,7 +81,7 @@ export async function describeItems(
     .map((h) => {
       const p = byId.get(h.id)!;
       const own = batches.filter((b) => b.product_id === p.id);
-      const mix = p.mixProduct?.subProducts[0];
+      const mix = p.type === 'MIX' ? p.subProducts[0] : undefined;
       return {
         productId: p.id,
         code: p.code,
@@ -91,7 +89,6 @@ export async function describeItems(
         printName: p.printName,
         unit: { name: p.unit.name, allowsDecimal: p.unit.allowsDecimal },
         packSize: p.packSize?.toFixed(3) ?? null,
-        allowLooseSale: p.allowLooseSale && Boolean(mix),
         matchedSubProductId: h.matchedSubProductId,
         stockHere: own.reduce((s, b) => s.plus(D(b.available)), D(0)).toFixed(3),
         stockElsewhere: elsewhere
@@ -125,18 +122,17 @@ export async function describeItems(
             ),
           ).toFixed(2),
         })),
-        mix:
-          p.mixProduct && mix
-            ? {
-                productId: p.mixProduct.id,
-                subProductId: mix.id,
-                code: mix.code,
-                name: p.mixProduct.name,
-                litersHere: mixBy.get(mix.id) ?? '0.000',
-                pricePerLiter: mix.salesPrice.toFixed(2),
-                wPricePerLiter: mix.wPrice.toFixed(2),
-              }
-            : null,
+        mix: mix
+          ? {
+              productId: p.id,
+              subProductId: mix.id,
+              code: mix.code,
+              name: p.name,
+              litersHere: mixBy.get(mix.id) ?? '0.000',
+              pricePerLiter: mix.salesPrice.toFixed(2),
+              wPricePerLiter: mix.wPrice.toFixed(2),
+            }
+          : null,
       };
     });
 }

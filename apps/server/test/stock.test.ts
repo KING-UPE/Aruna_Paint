@@ -72,15 +72,12 @@ describe('suppliers', () => {
 });
 
 describe('products', () => {
-  it('new items get 5-digit codes and a loose-sale paint gets its mix paint item', async () => {
+  it('new items get 5-digit codes, and no paint gets a mix paint item of its own', async () => {
     const p = (await shop.stock.get(`/api/products/${cat.emulsion}`)).body;
     expect(p.product.code).toBe('10002');
-    expect(p.product.mixProduct.code).toBe('MP-10002');
-    const mix = (await shop.stock.get(`/api/products/${cat.mixEmulsion}`)).body;
-    expect(mix.product.name).toBe('White Emulsion (Mix Paint)');
-    expect(mix.product.unit.name).toBe('L');
-    expect(mix.subProducts.map((s: { code: string }) => s.code)).toEqual(['MP-10002']);
-    expect(mix.feeders.map((f: { code: string }) => f.code)).toEqual(['10002']);
+    expect(p.product.packSize).toBe('4.000');
+    const mix = (await shop.stock.get('/api/products?type=MIX')).body;
+    expect(mix.items).toEqual([]);
   });
 
   it('the quick editor changes the product and each sub-product code and name in one save', async () => {
@@ -126,7 +123,7 @@ describe('products', () => {
     });
   });
 
-  it('changing a main code renames sub and mix paint codes after a confirmation', async () => {
+  it('changing a main code renames sub-product codes after a confirmation', async () => {
     await postGrn(shop, cat.supplierA, [{ productId: cat.emulsion, value: '2000', qty: '2' }]);
     const p = (await shop.stock.get(`/api/products/${cat.emulsion}`)).body.product;
     const body = {
@@ -134,7 +131,6 @@ describe('products', () => {
       code: '20001',
       unitId: p.unit.id,
       packSize: '4',
-      allowLooseSale: true,
       categoryId: p.category.id,
       brandId: p.brand.id,
     };
@@ -146,7 +142,6 @@ describe('products', () => {
     });
     expect(ok.status).toBe(200);
     expect(ok.body.subProducts.map((s: { code: string }) => s.code)).toEqual(['20001-01']);
-    expect(ok.body.product.mixProduct.code).toBe('MP-20001');
   });
 
   it('search forgives word order and typos, and finds sub codes', async () => {
@@ -512,15 +507,13 @@ describe('mix paint', () => {
       pricePerLiter: '650.00',
       litersHere: '6.000',
     });
-    const status = (await shop.stock.get(`/api/mix-paint/${cat.mixEmulsion}`)).body;
+    const status = (await shop.stock.get('/api/mix-paint')).body;
     expect(status).toMatchObject({
       litersHere: '6.000',
       pricePerLiter: '650.00',
       averageCost: '466.67',
     });
-    expect(
-      (await shop.admin.get(`/api/mix-paint/${cat.mixEmulsion}`)).body.averageCost,
-    ).toBeUndefined();
+    expect((await shop.admin.get('/api/mix-paint')).body.averageCost).toBeUndefined();
   });
 
   it('with no price typed, the first can takes its own sales price per liter; an Admin can price the whole can', async () => {

@@ -5,8 +5,7 @@ export interface Catalog {
   supplierA: string;
   supplierB: string;
   thinner: string; // 10001 Thinner 4L (can)
-  emulsion: string; // 10002 White Emulsion 4L (can, sold loose → MP-10002)
-  mixEmulsion: string; // MP-10002
+  emulsion: string; // 10002 White Emulsion 4L (can, 4 L: sold in part cans; moves into MP)
   brush: string; // 10003 Brush 2 inch (piece)
   sandpaper: string; // 10004 Sandpaper, bought in boxes of 12
 }
@@ -50,7 +49,6 @@ export async function createCatalog(shop: Shop): Promise<Catalog> {
     categoryId: emulsionCat,
     brandId: brand,
     packSize: '4',
-    allowLooseSale: true,
   });
   const brush = await product({ name: 'Brush 2 inch', unitId: piece });
   const sandpaper = await product({
@@ -64,7 +62,6 @@ export async function createCatalog(shop: Shop): Promise<Catalog> {
     supplierB,
     thinner: thinner.product.id,
     emulsion: emulsion.product.id,
-    mixEmulsion: emulsion.product.mixProduct.id,
     brush: brush.product.id,
     sandpaper: sandpaper.product.id,
   };

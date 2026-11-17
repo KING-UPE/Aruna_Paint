@@ -113,7 +113,6 @@ async function main() {
     categoryId: cat('Emulsion'),
     brandId: dulux,
     packSize: '4',
-    allowLooseSale: true,
     reorderLevel: '4',
     reorderQty: '10',
   });

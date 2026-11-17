@@ -34,14 +34,12 @@ test('a cashier rings up the plan mock-up bill without the mouse', async ({ page
   await expect(page.getByLabel('Discount')).toHaveValue('5%');
   await page.keyboard.press('Enter');
 
-  // Loose emulsion: the 4 L can's code, then 1.5L, sells liters from mix paint at its price
-  // per liter. (Its mix paint item also shows in suggestions and sells by its MP code.)
-  await page.keyboard.type('10002');
-  await expect(page.getByRole('listbox', { name: 'Suggestions' })).toContainText(
-    'White Emulsion 4L',
-  );
+  // Mix paint: the one MP stock, 1.5 liters (the ml box shows 1500), at its price per liter.
+  await page.keyboard.type('MP');
+  await expect(page.getByRole('listbox', { name: 'Suggestions' })).toContainText('Mix Paint');
   await page.keyboard.press('Enter');
-  await page.keyboard.type('1.5L');
+  await page.keyboard.type('1.5');
+  await expect(page.getByLabel('ml', { exact: true })).toHaveValue('1500');
   await page.keyboard.press('Enter');
   await expect(page.getByLabel('Price per liter')).toHaveValue('650.00');
   await page.keyboard.press('Enter');
@@ -54,10 +52,10 @@ test('a cashier rings up the plan mock-up bill without the mouse', async ({ page
 
   const lines = page.getByRole('table', { name: 'Bill lines' });
   await expect(lines).toContainText('Thinner 4L');
-  await expect(lines).toContainText('White Emulsion (Mix Paint), loose');
-  await expect(
-    lines.getByRole('textbox', { name: 'Quantity for White Emulsion (Mix Paint), loose' }),
-  ).toHaveValue('1.5');
+  await expect(lines).toContainText('Mix Paint, loose');
+  await expect(lines.getByRole('textbox', { name: 'Quantity for Mix Paint, loose' })).toHaveValue(
+    '1.5',
+  );
   await expect(page.getByText('Rs 6,365.00')).toBeVisible();
 
   // F10, cash given, Enter shows the change, Enter prints.
@@ -69,6 +67,40 @@ test('a cashier rings up the plan mock-up bill without the mouse', async ({ page
   await expect(page.getByText('INV-000001 · change Rs 635.00')).toBeVisible();
   await expect(page.getByText('Today: Rs 6,365.00 · 1 bills')).toBeVisible();
   await expect(lines).not.toContainText('Thinner');
+});
+
+test('part of a can sells loose at +20%, typed as a decimal or in ml', async ({ page }) => {
+  await loginToBill(page, 'cashier');
+  const lines = page.getByRole('table', { name: 'Bill lines' });
+
+  // White Emulsion 4L at Rs 1,900 a can: 0.5 is 2000 ml at Rs 2,280 a can = Rs 1,140.00.
+  await page.keyboard.press('F2');
+  await expect(page.getByRole('textbox', { name: 'Item code' })).toBeFocused();
+  await page.keyboard.type('10002');
+  await expect(page.getByRole('listbox', { name: 'Suggestions' })).toContainText(
+    'White Emulsion 4L',
+  );
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('0.5');
+  await expect(page.getByLabel('ml', { exact: true })).toHaveValue('2000');
+  await page.keyboard.press('Enter');
+  await expect(lines).toContainText('White Emulsion 4L · loose 2000 ml');
+  await expect(page.getByText('Rs 1,140.00')).toBeVisible();
+
+  // The ml box: Tab from the qty, type 1000, and the qty follows (a quarter of the can).
+  await page.keyboard.type('10002');
+  await expect(page.getByRole('listbox', { name: 'Suggestions' })).toContainText(
+    'White Emulsion 4L',
+  );
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Qty', { exact: true })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('1000');
+  await expect(page.getByLabel('Qty', { exact: true })).toHaveValue('0.25');
+  await page.keyboard.press('Enter');
+  await expect(lines).toContainText('White Emulsion 4L · loose 1000 ml');
+  // Rs 1,140.00 + Rs 570.00
+  await expect(page.getByText('Rs 1,710.00')).toBeVisible();
 });
 
 test('hold, recall and bill history keys', async ({ page }) => {

@@ -149,6 +149,12 @@ export function SettingsPage() {
         ...(draft.billing?.screenLock === false
           ? []
           : [number('billing', 'idleLockMinutes', 'Lock the screen after (minutes idle)')]),
+        number(
+          'billing',
+          'looseChargePercent',
+          'Loose charge on part of a can (%)',
+          'Part of a can sells at its share of the can price plus this: 20% makes half of a Rs 1,000 can Rs 600.',
+        ),
         <Field key="round" label="Round the net total to">
           <Select
             value={String(draft.billing?.netTotalRounding)}

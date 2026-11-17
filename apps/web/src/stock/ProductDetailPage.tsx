@@ -59,7 +59,7 @@ export function ProductDetailPage() {
   });
   if (q.isLoading) return <Spinner />;
   if (!q.data) return <EmptyState title="Product not found." />;
-  const { product, subProducts, feeders } = q.data;
+  const { product, subProducts } = q.data;
   const subs = subProducts.filter((s) => showHidden || !s.hidden);
   const showCost = subs.some((s) => s.costPrice !== undefined);
   const toggle = (sid: string) =>
@@ -87,15 +87,10 @@ export function ProductDetailPage() {
         ) : null}
       </PageHeader>
       <div className="flex flex-wrap gap-2 text-sm">
-        {product.allowLooseSale && product.mixProduct ? (
-          <Badge tone="accent">
-            Sold loose:{' '}
-            <Link to={`/stock/products/${product.mixProduct.id}`} className="underline">
-              {product.mixProduct.code}
-            </Link>
-          </Badge>
-        ) : null}
         {product.packSize ? <Badge>{formatQty(product.packSize)} L per can</Badge> : null}
+        {product.packSize && !product.unit.allowsDecimal ? (
+          <Badge tone="accent">Part cans sell loose (0.5 = half a can)</Badge>
+        ) : null}
         {product.piecesPerBox > 1 ? (
           <Badge>
             {product.piecesPerBox} per {product.buyingUnit?.name ?? 'box'}
@@ -106,8 +101,8 @@ export function ProductDetailPage() {
         </Badge>
         {product.trackExpiry ? <Badge tone="warn">Tracks expiry</Badge> : null}
         {!product.active ? <Badge tone="danger">Inactive</Badge> : null}
-        {feeders.length ? (
-          <Badge tone="accent">Filled from {feeders.map((f) => f.code).join(', ')}</Badge>
+        {product.type === 'MIX' ? (
+          <Badge tone="accent">Any can moved into mix paint adds its liters here</Badge>
         ) : null}
       </div>
       <Card>

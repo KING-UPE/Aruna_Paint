@@ -80,13 +80,13 @@ describe('a sale, start to finish', () => {
     });
     expect(sale.lines.map((l: { name: string; amount: string }) => [l.name, l.amount])).toEqual([
       ['Thinner 4L', '4900.00'],
-      ['White Emulsion (Mix Paint), loose', '975.00'],
+      ['Mix Paint', '975.00'],
       ['Brush 2 inch', '450.00'],
     ]);
     // Cashiers never see cost on a bill.
     expect(sale.lines[0].unitCost).toBeUndefined();
     expect(await stockOf(thinner)).toEqual({ Shop: '8.000' });
-    const mix = (await shop.stock.get(`/api/mix-paint/${cat.mixEmulsion}`)).body;
+    const mix = (await shop.stock.get('/api/mix-paint')).body;
     expect(mix.litersHere).toBe('2.500');
   });
 
@@ -335,6 +335,215 @@ describe('loose paint', () => {
   });
 });
 
+describe('part of a can (loose sale)', () => {
+  /** A 1 L can at Rs 1,000 (the shop's example), two in stock. */
+  async function redGloss() {
+    const can = await valueId(shop.stock, 'units', 'can');
+    const p = await shop.stock.post('/api/products', {
+      name: 'Red Gloss 1L',
+      unitId: can,
+      packSize: '1',
+    });
+    expect(p.status).toBe(200);
+    await postGrn(shop, cat.supplierA, [
+      { productId: p.body.product.id, value: '800', qty: '2', rPrice: '1000' },
+    ]);
+    return (await subProducts(shop, p.body.product.id))[0]!.id;
+  }
+
+  it('half of a Rs 1,000 can is Rs 600.00 and leaves half a can in stock', async () => {
+    const red = await redGloss();
+    const dir = '/tmp/aruna-test-receipts-part';
+    await rm(dir, { recursive: true, force: true });
+    await setPrinter(app, { driver: 'file', path: dir });
+    const r = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'BATCH', subProductId: red, qty: '0.5' }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.netTotal).toBe('600.00');
+    const sale = (await shop.cashier.get(`/api/sales/${r.body.id}`)).body;
+    expect(sale.lines[0]).toMatchObject({
+      name: 'Red Gloss 1L',
+      isLoose: true,
+      qty: '0.500',
+      unitPrice: '1200.00',
+      amount: '600.00',
+      returnableQty: '0.000',
+    });
+    expect(await stockOf(red)).toEqual({ Shop: '1.500' });
+    const txt = await readFile(`${dir}/${r.body.no}.txt`, 'utf8');
+    expect(txt).toContain('0.5 (500 ml, loose) x 1,200.00');
+  });
+
+  it("takes no discount, keeps whole cans off a part line, and follows the shop's charge", async () => {
+    const red = await redGloss();
+    const disc = await shop.cashier.post('/api/sales', {
+      lines: [
+        {
+          kind: 'BATCH',
+          subProductId: red,
+          qty: '0.5',
+          discount: { type: 'PERCENT', value: '10' },
+        },
+      ],
+    });
+    expect(disc.body.netTotal).toBe('600.00');
+    const big = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'BATCH', subProductId: red, qty: '1.5' }],
+    });
+    expect(big.status).toBe(400);
+    expect(big.body.error.field).toBe('lines.0.qty');
+    const billing = (await shop.sa.get('/api/settings')).body.billing;
+    expect(
+      (await shop.sa.put('/api/settings/billing', { ...billing, looseChargePercent: 10 })).status,
+    ).toBe(200);
+    const ten = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'BATCH', subProductId: red, qty: '0.25' }],
+    });
+    // Rs 1,000 × 1.10 = Rs 1,100 a can; a quarter of it is Rs 275.00.
+    expect(ten.body.netTotal).toBe('275.00');
+    // Pieces still are whole numbers.
+    const pieces = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'BATCH', subProductId: brush, qty: '0.5' }],
+    });
+    expect(pieces.status).toBe(400);
+  });
+
+  it('cannot be returned; a held or quoted part can comes back as part of that can', async () => {
+    const red = await redGloss();
+    const sold = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'BATCH', subProductId: red, qty: '0.5' }],
+    });
+    const line = (await shop.cashier.get(`/api/sales/${sold.body.id}`)).body.lines[0];
+    const reason = await valueId(shop.cashier, 'reasons', 'Wrong item');
+    const back = await shop.cashier.post('/api/returns', {
+      saleId: sold.body.id,
+      lines: [{ saleLineId: line.id, qty: '0.5', reasonId: reason, disposition: 'RESTOCK' }],
+    });
+    expect(back.status).toBe(400);
+    expect(back.body.error.message).toMatch(/Loose/);
+
+    const held = await shop.cashier.post('/api/sales/hold', {
+      lines: [
+        { kind: 'BATCH', subProductId: red, qty: '0.5' },
+        { kind: 'LOOSE', productId: cat.emulsion, liters: '1' },
+      ],
+    });
+    expect(held.status).toBe(200);
+    const list = (await shop.cashier.get('/api/sales/held')).body.items;
+    const mp = (await shop.cashier.get('/api/billing/items?q=MP')).body.items[0];
+    expect(list[0].lines).toMatchObject([
+      { kind: 'BATCH', subProductId: red, qty: '0.500' },
+      { kind: 'LOOSE', productId: mp.productId, liters: '1.000' },
+    ]);
+
+    const q = await shop.cashier.post('/api/sales', {
+      kind: 'QUOTATION',
+      lines: [{ kind: 'BATCH', subProductId: red, qty: '0.25' }],
+    });
+    expect(q.status).toBe(200);
+    const inv = await shop.cashier.post(`/api/sales/${q.body.id}/convert`, {});
+    expect(inv.status).toBe(200);
+    expect(inv.body.netTotal).toBe('300.00');
+    // 2 − 0.5 − 0.25 = 1.25 cans left.
+    expect(await stockOf(red)).toEqual({ Shop: '1.250' });
+  });
+});
+
+describe('the one mix paint stock (MP)', () => {
+  it('any can moved in adds its liters to MP, which sells by the liter', async () => {
+    // beforeEach moved one 4 L emulsion can: 4 L. A different paint joins the same stock.
+    const can = await valueId(shop.stock, 'units', 'can');
+    const blue = await shop.stock.post('/api/products', {
+      name: 'Blue Gloss 4L',
+      unitId: can,
+      packSize: '4',
+    });
+    await postGrn(shop, cat.supplierB, [
+      { productId: blue.body.product.id, value: '2400', qty: '2' },
+    ]);
+    const blueCan = (await subProducts(shop, blue.body.product.id))[0]!.id;
+    const t = await shop.stock.post('/api/mix-paint/transfers', {
+      sourceSubProductId: blueCan,
+      cans: 1,
+    });
+    expect(t.status).toBe(200);
+    await shop.stock.post('/api/mix-paint/transfers', { sourceSubProductId: emulsionCan, cans: 1 });
+    // Three 4 L cans of two paints make 12 L of one MP.
+    const status = (await shop.stock.get('/api/mix-paint')).body;
+    expect(status).toMatchObject({
+      product: { code: 'MP', name: 'Mix Paint' },
+      litersHere: '12.000',
+      pricePerLiter: '650.00',
+    });
+    const mixItems = (await shop.stock.get('/api/products?type=MIX')).body.items;
+    expect(mixItems.map((m: { code: string }) => m.code)).toEqual(['MP']);
+    expect(mixItems[0].brand).toBeNull();
+    const mp = (await shop.cashier.get('/api/billing/items?q=MP')).body.items[0];
+    const sale = await shop.cashier.post('/api/sales', {
+      lines: [{ kind: 'LOOSE', productId: mp.productId, liters: '0.75' }],
+    });
+    expect(sale.status).toBe(200);
+    // 750 ml at Rs 650 per L.
+    expect(sale.body.netTotal).toBe('487.50');
+    expect((await shop.stock.get('/api/mix-paint')).body.litersHere).toBe('11.250');
+  });
+
+  it('mix paint kept the old way joins the one MP stock at the start', async () => {
+    const { joinOldMixPaint } = await import('../src/modules/mixpaint/service');
+    const { moveStock } = await import('../src/core/stock');
+    const db = app.deps.db;
+    const liters = await db.unit.findFirstOrThrow({ where: { nameKey: 'l' } });
+    const old = await db.product.create({
+      data: {
+        code: 'MP-10009',
+        codeKey: 'mp-10009',
+        name: 'Old Mix',
+        nameKey: 'old mix',
+        type: 'MIX',
+        unitId: liters.id,
+        subProducts: {
+          create: [
+            {
+              seq: 0,
+              code: 'MP-10009',
+              codeKey: 'mp-10009',
+              name: 'Old Mix',
+              actualPrice: '560',
+              salesPrice: '700',
+            },
+          ],
+        },
+      },
+      include: { subProducts: true },
+    });
+    const userId = (await db.user.findFirstOrThrow({ where: { usernameKey: 'stock' } })).id;
+    await db.$transaction((tx) =>
+      moveStock(tx, {
+        subProductId: old.subProducts[0]!.id,
+        locationId: shop.ids.shop!,
+        qty: '2',
+        type: 'MP_IN',
+        unitCost: '560',
+        docId: old.id,
+        docNo: 'old',
+        userId,
+      }),
+    );
+    const r = await db.$transaction((tx) => joinOldMixPaint(tx, userId));
+    expect(r).toEqual({ moved: 1, liters: '2.000' });
+    const status = (await shop.stock.get('/api/mix-paint')).body;
+    // 4 L at Rs 500 and 2 L at Rs 560 average Rs 520; the higher old price per liter stays.
+    expect(status).toMatchObject({ litersHere: '6.000', pricePerLiter: '700.00' });
+    expect((await shop.sa.get('/api/mix-paint')).body.averageCost).toBe('520.00');
+    expect((await db.product.findUniqueOrThrow({ where: { id: old.id } })).active).toBe(false);
+    expect(await db.$transaction((tx) => joinOldMixPaint(tx, userId))).toEqual({
+      moved: 0,
+      liters: '0.000',
+    });
+  });
+});
+
 describe('two cashiers at once', () => {
   it("can't sell the last can twice", async () => {
     const reason = await valueId(shop.admin, 'reasons', 'Damaged');
@@ -398,9 +607,10 @@ describe('hold and recall', () => {
     const list = (await shop.cashier2.get('/api/sales/held')).body.items;
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ customerName: 'Nimal', netTotal: '6325.00' });
+    // Liters of mix paint come back as the one MP stock.
     expect(list[0].lines[1]).toEqual({
       kind: 'LOOSE',
-      productId: cat.emulsion,
+      productId: (await shop.cashier.get('/api/mix-paint')).body.product.id,
       liters: '1.500',
       pricePerLiter: null,
     });
@@ -784,18 +994,17 @@ describe('billing lookup', () => {
     ]);
     expect(t.batches[0].costPrice).toBeUndefined();
     expect(t.stockHere).toBe('13.000');
-    const emulsionItems = (await shop.cashier.get('/api/billing/items?q=emulsion')).body.items;
-    // The mix paint item shows up in the search too, so it can be sold by its MP code.
-    expect(emulsionItems.map((i: { code: string }) => i.code)).toEqual(
-      expect.arrayContaining(['10002', 'MP-10002']),
+    // A can with liters per can sells in part; it is not mix paint itself.
+    const emulsion = (await shop.cashier.get('/api/billing/items?q=emulsion')).body.items.find(
+      (i: { code: string }) => i.code === '10002',
     );
-    const emulsion = emulsionItems.find((i: { code: string }) => i.code === '10002');
-    expect(emulsion.allowLooseSale).toBe(true);
-    expect(emulsion.mix).toMatchObject({
-      code: 'MP-10002',
-      litersHere: '4.000',
-      pricePerLiter: '650.00',
-    });
+    expect(emulsion).toMatchObject({ packSize: '4.000', mix: null });
+    // The one mix paint stock is found by MP and sells by the liter.
+    const mp = (await shop.cashier.get('/api/billing/items?q=MP')).body.items.find(
+      (i: { code: string }) => i.code === 'MP',
+    );
+    expect(mp).toMatchObject({ name: 'Mix Paint', unit: { name: 'L' }, stockHere: '4.000' });
+    expect(mp.mix).toMatchObject({ code: 'MP', litersHere: '4.000', pricePerLiter: '650.00' });
     const bySub = (await shop.cashier.get('/api/billing/items?q=10001-02')).body.items[0];
     expect(bySub.matchedSubProductId).toBe(t.batches[1].id);
   });

@@ -10,7 +10,11 @@ import { EscPos } from './escpos';
 
 export interface ReceiptLine {
   name: string;
+  /** Sold loose: part of a can, or liters of mix paint. */
   isLoose: boolean;
+  unitName?: string;
+  /** Part of a can: the ml it is. */
+  ml?: string | null;
   qty: string;
   unitPrice: string;
   rPrice: string;
@@ -87,7 +91,10 @@ export function renderSaleReceipt(
   for (const l of sale.lines) {
     p.line(l.name.slice(0, w));
     if (l.isLoose) {
-      p.pair(`  ${formatQty(l.qty)} L x ${formatMoney(l.unitPrice)}`, formatMoney(l.amount));
+      const what = l.ml
+        ? `${formatQty(l.qty)} (${l.ml} ml, loose)`
+        : `${formatQty(l.qty)} ${l.unitName ?? 'L'}`;
+      p.pair(`  ${what} x ${formatMoney(l.unitPrice)}`, formatMoney(l.amount));
     } else {
       p.line(
         cols(

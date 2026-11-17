@@ -409,6 +409,7 @@ export async function authRoutes(app: FastifyInstance) {
         screenLock: billing.screenLock,
         timeFormat: billing.timeFormat,
         quotationValidityDays: billing.quotationValidityDays,
+        looseChargePercent: billing.looseChargePercent,
       },
       appearance,
       mode: app.deps.config.mode,

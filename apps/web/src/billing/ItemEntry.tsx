@@ -1,9 +1,15 @@
 import {
   D,
+  canShareToMl,
   formatMoney,
   formatQty,
+  mlToCanShare,
   needsPricePopup,
   parseQtyInput,
+  partCanUnitPrice,
+  priceLine,
+  sellsPartCans,
+  trimZeros,
   type ParsedQty,
 } from '@aruna/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,7 +28,14 @@ import { useDebounced } from '@/lib/hooks';
 import type { BillingItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { BatchPicker } from './BatchPicker';
-import { litersOnBill, newKey, priceBillLine, splitIntoBatchLines, type BillLine } from './bill';
+import {
+  batchPricing,
+  litersOnBill,
+  newKey,
+  priceBillLine,
+  splitIntoBatchLines,
+  type BillLine,
+} from './bill';
 
 export interface ItemEntryHandle {
   focus: () => void;
@@ -44,9 +57,27 @@ interface Props {
   onPriceApproval: () => Promise<boolean>;
   onMoveFromStore: (item: BillingItem) => void;
   canMoveStock: boolean;
+  /** Loose charge on part of a can, in percent. */
+  looseChargePercent: number;
 }
 
 type Step = 'item' | 'qty' | 'discount' | 'price';
+
+function qtyOptions(item: BillingItem) {
+  return {
+    mix: Boolean(item.mix),
+    packSize: item.packSize,
+    unitAllowsDecimal: item.unit.allowsDecimal,
+  };
+}
+
+/** Liters per unit for the ml helper: a can's liters, or 1 for mix paint sold by the liter. */
+function mlPack(item: BillingItem): string | null {
+  if (item.mix) return '1';
+  return sellsPartCans({ unitAllowsDecimal: item.unit.allowsDecimal, packSize: item.packSize })
+    ? item.packSize
+    : null;
+}
 
 /**
  * The entry row. Typing a code or a name in either field opens the same suggestion list
@@ -58,6 +89,7 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
   const codeRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  const mlRef = useRef<HTMLInputElement>(null);
   const discRef = useRef<HTMLInputElement>(null);
   const priceRef = useRef<HTMLInputElement>(null);
   const [codeText, setCodeText] = useState('');
@@ -69,6 +101,10 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
   const [picker, setPicker] = useState<BillingItem | null>(null);
   const [step, setStep] = useState<Step>('item');
   const [qtyText, setQtyText] = useState('');
+  /** The ml helper beside the qty: either box can be typed and the other follows. */
+  const [mlText, setMlText] = useState('');
+  /** Whole cans waiting for their discount, with part of a can to add after them. */
+  const [pendingPart, setPendingPart] = useState<Extract<ParsedQty, { kind: 'PART' }> | null>(null);
   const [discText, setDiscText] = useState('');
   const [defaultDisc, setDefaultDisc] = useState('');
   const [loose, setLoose] = useState<Extract<ParsedQty, { kind: 'LOOSE' }> | null>(null);
@@ -119,6 +155,8 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
     setItem(null);
     setStartBatch(null);
     setQtyText('');
+    setMlText('');
+    setPendingPart(null);
     setDiscText('');
     setDefaultDisc('');
     setLoose(null);
@@ -155,7 +193,10 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
         : '0%';
     setDefaultDisc(d);
     setDiscText(d);
-    if (!it.batches.length && !it.allowLooseSale) {
+    setQtyText('');
+    setMlText('');
+    setPendingPart(null);
+    if (!it.batches.length && !it.mix) {
       setError(
         D(it.stockElsewhere).greaterThan(0)
           ? `None here. ${formatQty(it.stockElsewhere)} in other locations.`
@@ -208,11 +249,7 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
     if (!item) return reset();
     let parsed: ParsedQty;
     try {
-      parsed = parseQtyInput(qtyText || '1', {
-        allowLoose: item.allowLooseSale,
-        packSize: item.packSize,
-        unitAllowsDecimal: item.unit.allowsDecimal,
-      });
+      parsed = parseQtyInput(qtyText || '1', qtyOptions(item));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Check the qty.');
       return;
@@ -238,15 +275,53 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
       return;
     }
     setLoose(null);
+    if (parsed.kind === 'PART') {
+      // Part of a can goes on at the loose price with no discount; whole cans before it take
+      // the discount box as usual.
+      if (!D(parsed.whole).greaterThan(0)) return addUnits(null, parsed.part);
+      setPendingPart(parsed);
+      setUnitsQty(parsed.whole);
+      if (props.wholesale || props.noDiscount) return addUnits(parsed.whole, parsed.part);
+      setStep('discount');
+      focusStep('discount');
+      return;
+    }
+    setPendingPart(null);
     setUnitsQty(parsed.qty);
     if (props.wholesale || props.noDiscount) return addUnits(parsed.qty);
     setStep('discount');
     focusStep('discount');
   }
 
-  function addUnits(qty: string) {
+  /** Qty typed: the ml helper shows how much paint that is (0.5 of a 4 L can = 2000 ml). */
+  function onQtyChange(v: string) {
+    setQtyText(v);
+    const pack = item ? mlPack(item) : null;
+    if (!item || !pack) return;
+    try {
+      const p = parseQtyInput(v, qtyOptions(item));
+      setMlText(canShareToMl(p.kind === 'LOOSE' ? p.liters : p.qty, pack).toString());
+    } catch {
+      setMlText('');
+    }
+  }
+
+  /** ml typed: the qty follows (500 ml of a 1 L can = 0.5). */
+  function onMlChange(v: string) {
+    const clean = v.replace(/[^\d.]/g, '');
+    setMlText(clean);
+    const pack = item ? mlPack(item) : null;
+    if (!pack) return;
+    setQtyText(/^\d+(\.\d+)?$/.test(clean) ? trimZeros(mlToCanShare(clean, pack)) : '');
+  }
+
+  function addUnits(qty: string | null, part?: string) {
     if (!item) return;
     try {
+      const cans = sellsPartCans({
+        unitAllowsDecimal: item.unit.allowsDecimal,
+        packSize: item.packSize,
+      });
       const cleanDisc = discText.trim().replace('%', '').trim();
       let typed: string;
       if (cleanDisc === '' || discText.trim() === defaultDisc) {
@@ -254,9 +329,15 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
       } else {
         typed = `${cleanDisc}%`;
       }
-      const lines = splitIntoBatchLines(item, qty, startBatch, typed, props.existing);
+      const whole = qty
+        ? splitIntoBatchLines(item, qty, startBatch, typed, props.existing, cans ? 'whole' : 'any')
+        : [];
+      const parts = part
+        ? splitIntoBatchLines(item, part, startBatch, '', [...props.existing, ...whole], 'part')
+        : [];
+      const lines = [...whole, ...parts];
       for (const l of lines) {
-        const p = priceBillLine(l, props.wholesale, props.noDiscount);
+        const p = priceBillLine(l, props.wholesale, props.noDiscount, props.looseChargePercent);
         if (p.error) {
           setError(p.error);
           focusStep('discount');
@@ -300,6 +381,15 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
   }
 
   const batch = item?.batches.find((b) => b.id === startBatch);
+  /** One can's price when sold in part: its own price plus the loose charge. */
+  const partPrice = (b: NonNullable<typeof batch>) => {
+    try {
+      const full = priceLine(batchPricing(b), { wholesale: props.wholesale, discount: null });
+      return partCanUnitPrice(full.netUnitPrice, props.looseChargePercent).toFixed(2);
+    } catch {
+      return '0.00';
+    }
+  };
   const shownPrice = loose
     ? props.wholesale
       ? item?.mix?.wPricePerLiter
@@ -312,7 +402,7 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
 
   return (
     <div className="relative">
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_110px_120px] gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_100px_100px_120px] gap-2">
         <label className="sr-only" htmlFor="item-code">
           Item code
         </label>
@@ -363,7 +453,31 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
           autoComplete="off"
           value={qtyText}
           disabled={!item}
-          onChange={(e) => setQtyText(e.target.value)}
+          onChange={(e) => onQtyChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void onQtyEnter();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              reset();
+            }
+          }}
+          className="num h-12 text-base"
+        />
+        <label className="sr-only" htmlFor="item-ml">
+          ml
+        </label>
+        <Input
+          id="item-ml"
+          ref={mlRef}
+          placeholder="ml"
+          autoComplete="off"
+          inputMode="decimal"
+          value={mlText}
+          disabled={!item || !mlPack(item) || step !== 'qty'}
+          onFocus={() => mlRef.current?.select()}
+          onChange={(e) => onMlChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -417,7 +531,7 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  addUnits(unitsQty);
+                  addUnits(unitsQty, pendingPart?.part);
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   setStep('qty');
@@ -441,6 +555,13 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
                   Enter keeps the price; changing it needs an Admin PIN.
                 </span>
               </>
+            ) : item.mix ? (
+              <>
+                Mix paint (MP) · Rs{' '}
+                {formatMoney(props.wholesale ? item.mix.wPricePerLiter : item.mix.pricePerLiter)}{' '}
+                per L · {formatQty(item.mix.litersHere)} L here · type liters (1.5) or ml in the ml
+                box
+              </>
             ) : (
               <>
                 {batch ? `${batch.code} · ` : ''}Rs {formatMoney(shownPrice)} ·{' '}
@@ -456,9 +577,17 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
                         : '0'
                     }% off (max Rs ${formatMoney(batch.maxDiscount)})`
                   : ''}
-                {item.allowLooseSale ? ' · type L after the qty to sell loose (1.5L)' : ''}
+                {mlPack(item)
+                  ? ` · 0.5 or 500 ml sells part of a can, loose at +${props.looseChargePercent}%`
+                  : ''}
               </>
             )}
+            {pendingPart && batch ? (
+              <span className="ml-2 font-medium text-text">
+                + {trimZeros(pendingPart.part)} loose ({pendingPart.ml} ml) at Rs{' '}
+                {formatMoney(partPrice(batch))} a can
+              </span>
+            ) : null}
           </span>
         ) : (
           <span className="text-muted">
@@ -511,7 +640,6 @@ export const ItemEntry = forwardRef<ItemEntryHandle, Props>(function ItemEntry(p
                   ? `Rs ${formatMoney(props.wholesale ? it.batches[0].wPrice : it.batches[0].salesPrice)}`
                   : 'none here'}{' '}
                 · {formatQty(it.stockHere)} {it.unit.name}
-                {it.mix ? ` · ${formatQty(it.mix.litersHere)} L loose` : ''}
               </span>
             </li>
           ))}

@@ -13,6 +13,7 @@ import { Money, PageHeader } from '@/components/ui/misc';
 import { api, qs } from '@/lib/api';
 import { useDebounced } from '@/lib/hooks';
 import type { Page } from '@/lib/types';
+import { useModuleTint } from '@/lib/moduleTint';
 
 interface PurchaseRow {
   id: string;
@@ -52,6 +53,7 @@ const columns: ColumnDef<PurchaseRow, unknown>[] = [
 ];
 
 export function PurchasesPage() {
+  useModuleTint('purchase');
   const { can } = useAuth();
   const nav = useNavigate();
   const [q, setQ] = useState('');

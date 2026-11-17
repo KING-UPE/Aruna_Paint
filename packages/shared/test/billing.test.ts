@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   allocateFifo,
+  canShareToMl,
+  isPartCanLine,
+  mlToCanShare,
+  partCanUnitPrice,
+  sellsPartCans,
   computeChange,
   DomainError,
   lineAmounts,
@@ -13,38 +18,91 @@ import {
 } from '../src';
 
 describe('qty box', () => {
-  const paint = { allowLoose: true, packSize: '4', unitAllowsDecimal: false };
-  it('1 sells one can and 1L sells one liter', () => {
-    expect(parseQtyInput('1', paint)).toEqual({ kind: 'UNITS', qty: '1.000' });
-    expect(parseQtyInput('1L', paint)).toEqual({ kind: 'LOOSE', liters: '1.000', display: '1 L' });
+  const can4 = { packSize: '4', unitAllowsDecimal: false };
+  const can1 = { packSize: '1', unitAllowsDecimal: false };
+  it('a whole number sells whole cans', () => {
+    expect(parseQtyInput('1', can4)).toEqual({ kind: 'UNITS', qty: '1.000' });
+    expect(parseQtyInput('3', can4)).toEqual({ kind: 'UNITS', qty: '3.000' });
   });
-  it('1.5L and part of a can (0.375) are loose liters', () => {
-    expect(parseQtyInput('1.5L', paint)).toMatchObject({
-      kind: 'LOOSE',
-      liters: '1.500',
-      display: '1.5 L',
+  it('a decimal is part of a can, with its ml', () => {
+    // "0.5 of a 1L can = 500 ml; 0.5 of a 4L can = 2000 ml"
+    expect(parseQtyInput('0.5', can1)).toEqual({
+      kind: 'PART',
+      whole: '0.000',
+      part: '0.500',
+      qty: '0.500',
+      ml: '500',
     });
-    expect(parseQtyInput('0.375', paint)).toMatchObject({
-      kind: 'LOOSE',
-      liters: '1.500',
-      display: '1.5 L',
+    expect(parseQtyInput('0.5', can4)).toMatchObject({ kind: 'PART', part: '0.500', ml: '2000' });
+    expect(parseQtyInput('1.5', can4)).toMatchObject({
+      kind: 'PART',
+      whole: '1.000',
+      part: '0.500',
+      qty: '1.500',
+      ml: '2000',
     });
-    expect(parseQtyInput('1.5 l', paint)).toMatchObject({ kind: 'LOOSE', liters: '1.500' });
   });
-  it('pieces must be whole for items not sold loose', () => {
-    const brush = { allowLoose: false, unitAllowsDecimal: false };
+  it('liters or ml are that much of the can', () => {
+    expect(parseQtyInput('500ml', can1)).toMatchObject({ kind: 'PART', qty: '0.500' });
+    expect(parseQtyInput('2000 ML', can4)).toMatchObject({ kind: 'PART', qty: '0.500' });
+    expect(parseQtyInput('1L', can4)).toMatchObject({ kind: 'PART', qty: '0.250', ml: '1000' });
+    expect(parseQtyInput('4L', can4)).toEqual({ kind: 'UNITS', qty: '1.000' });
+    expect(parseQtyInput('6L', can4)).toMatchObject({
+      kind: 'PART',
+      whole: '1.000',
+      part: '0.500',
+    });
+  });
+  it('the mix paint (MP) stock sells liters or ml', () => {
+    const mp = { mix: true, unitAllowsDecimal: true };
+    expect(parseQtyInput('1.5', mp)).toEqual({ kind: 'LOOSE', liters: '1.500', display: '1.5 L' });
+    expect(parseQtyInput('1.5L', mp)).toMatchObject({ kind: 'LOOSE', liters: '1.500' });
+    expect(parseQtyInput('750ml', mp)).toMatchObject({ kind: 'LOOSE', liters: '0.750' });
+  });
+  it('pieces must be whole', () => {
+    const brush = { unitAllowsDecimal: false };
     expect(() => parseQtyInput('1.5', brush)).toThrow(DomainError);
     expect(() => parseQtyInput('1L', brush)).toThrow(/not sold loose/);
     expect(parseQtyInput('3', brush)).toEqual({ kind: 'UNITS', qty: '3.000' });
   });
   it('L and kg take decimals', () => {
-    const thinner = { allowLoose: false, unitAllowsDecimal: true };
+    const thinner = { unitAllowsDecimal: true, packSize: '1' };
     expect(parseQtyInput('2.25', thinner)).toEqual({ kind: 'UNITS', qty: '2.250' });
     expect(parseQtyInput('2.25L', thinner)).toEqual({ kind: 'UNITS', qty: '2.250' });
   });
-  it('rejects zero and junk', () => {
-    expect(() => parseQtyInput('0', paint)).toThrow();
-    expect(() => parseQtyInput('abc', paint)).toThrow();
+  it('rejects zero, too little and junk', () => {
+    expect(() => parseQtyInput('0', can4)).toThrow();
+    expect(() => parseQtyInput('abc', can4)).toThrow();
+    expect(() => parseQtyInput('1ml', can4)).toThrow(/smallest part of this can is 4 ml/);
+    expect(() => parseQtyInput('0.0005', can4)).toThrow(/3 decimals/);
+  });
+});
+
+describe('part of a can (loose sale)', () => {
+  it('is the can price plus 20%: half of a Rs 1,000 can is Rs 600.00', () => {
+    // "Rs. 500 + ((Rs. 500 / 100) * 20) = Rs. 600.00"
+    const unit = partCanUnitPrice('1000');
+    expect(unit.toFixed(2)).toBe('1200.00');
+    expect(lineAmounts(unit, 0, '0.5').amount.toFixed(2)).toBe('600.00');
+    expect(lineAmounts(partCanUnitPrice('4600'), 0, '0.25').amount.toFixed(2)).toBe('1380.00');
+  });
+  it("takes the shop's own charge", () => {
+    expect(partCanUnitPrice('1000', 10).toFixed(2)).toBe('1100.00');
+    expect(partCanUnitPrice('1000', 0).toFixed(2)).toBe('1000.00');
+  });
+  it('turns ml into a share of the can and back', () => {
+    expect(mlToCanShare('500', '1').toFixed(3)).toBe('0.500');
+    expect(mlToCanShare('2000', '4').toFixed(3)).toBe('0.500');
+    expect(mlToCanShare('250', '4').toFixed(3)).toBe('0.063');
+    expect(canShareToMl('0.063', '4').toString()).toBe('252');
+    expect(canShareToMl('0.5', '4').toString()).toBe('2000');
+  });
+  it('only cans with liters per can sell in part, and only a part is a part line', () => {
+    expect(sellsPartCans({ unitAllowsDecimal: false, packSize: '4' })).toBe(true);
+    expect(sellsPartCans({ unitAllowsDecimal: false, packSize: null })).toBe(false);
+    expect(sellsPartCans({ unitAllowsDecimal: true, packSize: '1' })).toBe(false);
+    expect(isPartCanLine({ unitAllowsDecimal: false, packSize: '4' }, '0.5')).toBe(true);
+    expect(isPartCanLine({ unitAllowsDecimal: false, packSize: '4' }, '1')).toBe(false);
   });
 });
 
@@ -195,6 +253,30 @@ describe('batches', () => {
   });
   it('refuses more than the stock here', () => {
     expect(() => allocateFifo(batches, '6')).toThrow(/Only 5 in stock/);
+  });
+  it('full cans skip an open one, and a part pours from the open can first', () => {
+    // b1 is the older batch; its last can is open.
+    const open = [
+      { ...batches[1]!, available: '1.5' },
+      { ...batches[0]!, available: '3' },
+    ];
+    expect(
+      allocateFifo(open, '2', undefined, 'whole').map((x) => [x.batchId, x.qty.toFixed(3)]),
+    ).toEqual([
+      ['b1', '1.000'],
+      ['b2', '1.000'],
+    ]);
+    expect(() => allocateFifo(open, '5', undefined, 'whole')).toThrow(
+      /Only 4 full in stock here, and 0.5 of an open one/,
+    );
+    // The open can is in the newer batch (b2): it pours before a new can of b1 is opened.
+    const pour = [
+      { ...batches[1]!, available: '2' },
+      { ...batches[0]!, available: '2.3' },
+    ];
+    expect(
+      allocateFifo(pour, '0.5', undefined, 'part').map((x) => [x.batchId, x.qty.toFixed(3)]),
+    ).toEqual([['b2', '0.500']]);
   });
 });
 

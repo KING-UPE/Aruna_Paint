@@ -1,10 +1,14 @@
 import {
   D,
+  DEFAULT_LOOSE_CHARGE_PERCENT,
   DomainError,
   allocateFifo,
+  canShareToMl,
+  isPartCanLine,
   lineAmounts,
   money,
   parseDiscountText,
+  partCanUnitPrice,
   priceLine,
   saleTotals,
   type SaleLineInput,
@@ -18,7 +22,7 @@ export interface BillLine {
   kind: 'BATCH' | 'LOOSE';
   item: BillingItem;
   batch: Batch | null;
-  /** Units, or liters for loose paint. */
+  /** Units (less than one on a can is part of it, sold loose), or liters of mix paint. */
   qty: string;
   /** What the cashier typed in the discount box; empty keeps the batch default. */
   discountText: string;
@@ -59,10 +63,27 @@ function Decimal_min(a: ReturnType<typeof D>, b: ReturnType<typeof D>) {
 /** "No discount" on the bill: every line at its full price, whatever each line had. */
 const NO_DISCOUNT = parseDiscountText('0%');
 
+/** Part of a can: a can product with less than one can on the line. */
+export function isPartLine(line: BillLine): boolean {
+  return (
+    line.kind === 'BATCH' &&
+    isPartCanLine(
+      { unitAllowsDecimal: line.item.unit.allowsDecimal, packSize: line.item.packSize },
+      line.qty,
+    )
+  );
+}
+
+/** "Weathercoat White 4L · loose 2000 ml" */
+export function partLineName(line: BillLine): string {
+  return `${line.item.name} · loose ${canShareToMl(line.qty, line.item.packSize ?? 0).toString()} ml`;
+}
+
 export function priceBillLine(
   line: BillLine,
   wholesale: boolean,
   noDiscount = false,
+  looseChargePercent: number = DEFAULT_LOOSE_CHARGE_PERCENT,
 ): PricedBillLine {
   try {
     if (line.kind === 'LOOSE') {
@@ -80,6 +101,19 @@ export function priceBillLine(
       };
     }
     const batch = line.batch!;
+    if (isPartLine(line)) {
+      // The can's own price plus the loose charge (20%), with no other discount.
+      const full = priceLine(batchPricing(batch), { wholesale, discount: null }).netUnitPrice;
+      const unit = partCanUnitPrice(full, looseChargePercent);
+      return {
+        ...line,
+        description: partLineName(line),
+        unitPrice: unit.toFixed(2),
+        discountPerUnit: '0.00',
+        amount: lineAmounts(unit, 0, line.qty).amount.toFixed(2),
+        error: null,
+      };
+    }
     const typed = noDiscount
       ? NO_DISCOUNT
       : line.discountText.trim()
@@ -127,6 +161,7 @@ export function splitIntoBatchLines(
   startBatchId: string | null,
   discountText: string,
   existing: BillLine[],
+  mode: 'any' | 'whole' | 'part' = 'any',
 ): BillLine[] {
   const used = new Map<string, ReturnType<typeof D>>();
   for (const l of existing)
@@ -138,7 +173,7 @@ export function splitIntoBatchLines(
       .minus(used.get(b.id) ?? D(0))
       .toFixed(3),
   }));
-  const alloc = allocateFifo(batches, qty, startBatchId ?? undefined);
+  const alloc = allocateFifo(batches, qty, startBatchId ?? undefined, mode);
   return alloc.map((a) => ({
     key: newKey(),
     kind: 'BATCH' as const,
@@ -189,6 +224,8 @@ export function mergeLines(lines: BillLine[], wholesale: boolean): BillLine[] {
   // Compared on each line's own discount (not "No discount"), so turning that off gives each
   // line its own discount back.
   const key = (l: BillLine) => {
+    // Part cans stay their own lines: two halves are not a full can at the full-can price.
+    if (isPartLine(l)) return null;
     const p = priceBillLine(l, wholesale);
     if (p.error) return null;
     return l.kind === 'LOOSE'

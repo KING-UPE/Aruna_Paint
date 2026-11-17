@@ -10,15 +10,11 @@ import { mixStatus, transferToMix } from './service';
 export async function mixPaintRoutes(app: FastifyInstance) {
   const { db, events, config } = app.deps;
 
-  app.get(
-    '/api/mix-paint/:id',
-    { preHandler: perm('mix_paint.view', 'billing.view') },
-    async (req) => {
-      const id = idSchema.parse((req.params as { id: string }).id);
-      const q = z.object({ locationId: idSchema.optional() }).parse(req.query);
-      return mixStatus(db, id, q.locationId ?? req.ctx.locationId, canSeeItemCost(req));
-    },
-  );
+  /** The one MP stock: liters here and in all, and its price per liter. */
+  app.get('/api/mix-paint', { preHandler: perm('mix_paint.view', 'billing.view') }, async (req) => {
+    const q = z.object({ locationId: idSchema.optional() }).parse(req.query);
+    return mixStatus(db, q.locationId ?? req.ctx.locationId, canSeeItemCost(req));
+  });
 
   /**
    * Stock Managers and Admins move cans. At the counter a cashier sends one of their PINs;

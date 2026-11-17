@@ -92,7 +92,14 @@ export async function createAdjustment(
     }
     const sp = subById.get(l.subProductId);
     if (!sp) throw new DomainError('VALIDATION', 'Unknown item.', `lines.${i}.subProductId`);
-    if (!sp.product.unit.allowsDecimal && sp.product.type !== 'MIX' && !D(l.qty).isInteger()) {
+    // A can sold in part leaves an open can (2.5 cans), so cans with liters per can take decimals.
+    const partCans = D(sp.product.packSize ?? 0).greaterThan(0);
+    if (
+      !sp.product.unit.allowsDecimal &&
+      sp.product.type !== 'MIX' &&
+      !partCans &&
+      !D(l.qty).isInteger()
+    ) {
       throw new DomainError('VALIDATION', 'Pieces and cans are whole numbers.', `lines.${i}.qty`);
     }
   }
