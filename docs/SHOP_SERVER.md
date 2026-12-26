@@ -7,7 +7,7 @@ recorded under the user who signed in.
 ## Installing it (Windows 10 or 11, 64-bit)
 
 1. Download `ArunaPOS-Setup-<version>.exe` from the project's GitHub releases
-   (`https://github.com/KING-UPE/Aruna_Paint/releases/latest`).
+   (`https://github.com/KING-UPE/aruna-pos-releases/releases/latest`).
 2. Run it on the shop's main PC and click **Next**, **Install**, wait (a few minutes), **Finish**.
    Nothing else needs installing first: it brings its own Node.js, PostgreSQL 16 and the Visual
    C++ runtime.
@@ -70,7 +70,20 @@ Vercel updates by itself when the code reaches `main`.
 3. The workflow (`.github/workflows/installer.yml`) builds the installer, installs it on a clean
    Windows machine and tests a fresh install, first-run setup, an update over it, the automatic
    updater, uninstall and reinstall. Only if all of that passes does it publish the GitHub release
-   (and its tag) that the shops update from.
+   that the shops update from, in the public repository
+   [`KING-UPE/aruna-pos-releases`](https://github.com/KING-UPE/aruna-pos-releases). That repository
+   holds installers only, never code.
+
+**The token it publishes with (once, and again when it expires).** GitHub → your picture → Settings →
+Developer settings → Fine-grained tokens → Generate new token. Repository access: only
+`aruna-pos-releases`. Permissions: **Contents: Read and write**. Copy it into this repository's
+Settings → Secrets and variables → Actions → New repository secret, named `RELEASES_TOKEN`. Without it
+the workflow still builds and tests, but publishes nothing.
+
+**Making this repository private.** Shops on 1.0.9 or older look for updates here; from 1.0.10 they
+look in `aruna-pos-releases`. So publish 1.0.10 while this repository is still public, check that every
+shop shows version 1.0.10 or newer (online panel → Cloud sync → Shops), and only then make it private.
+The online panel on Vercel keeps deploying from a private repository.
 
 To build the installer yourself: `node installer/build.mjs` (needs `makensis` from NSIS and
 internet; writes `dist/ArunaPOS-Setup-<version>.exe` and `dist/latest.json`).

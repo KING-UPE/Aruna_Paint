@@ -1,7 +1,10 @@
 # Builds the Windows installer, installs it on a clean Windows machine and tests it there
 # (fresh install, first-run setup, update over it, the automatic updater, uninstall).
-# A tag like v1.2.0 also publishes it as a GitHub release, which every shop server's automatic
-# updater picks up (latest.json + the installer).
+# A tag like v1.2.0 also publishes it as a GitHub release in the public, installer-only repository
+# KING-UPE/aruna-pos-releases, where every shop server's automatic updater picks it up (latest.json +
+# the installer). That needs the secret RELEASES_TOKEN: a fine-grained token with "Contents: Read and
+# write" on that one repository. Shops on 1.0.9 or older still look in this repository, so while it
+# is public the release goes here too.
 name: Windows installer
 
 on:
@@ -365,16 +368,29 @@ jobs:
           path: dist
       - name: Publish the release (shop servers update from it)
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASES_REPO: KING-UPE/aruna-pos-releases
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          OWN_TOKEN: ${{ github.token }}
+          OWN_IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "The secret RELEASES_TOKEN is missing, so nothing was published (see docs/SHOP_SERVER.md)."; exit 1
+          fi
           tag="v$(jq -r .version dist/latest.json)"
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "$tag" != "${GITHUB_REF_NAME}" ]; then
             echo "Tag ${GITHUB_REF_NAME} but the installer is $tag"; exit 1
           fi
           notes="Windows installer for the shop server. New installs: download ArunaPOS-Setup-${tag#v}.exe and run it. Shops already installed are asked when to install it."
           if [ -f dist/notes.md ]; then notes="$(cat dist/notes.md)"; rm dist/notes.md; fi
-          gh release create "$tag" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+          GH_TOKEN="$RELEASES_TOKEN" gh release create "$tag" dist/* \
+            --repo "$RELEASES_REPO" \
             --title "Aruna POS ${tag#v}" \
             --notes "$notes"
+          # Shops on 1.0.9 or older look here. Once this repository is private they can't read it.
+          if [ "$OWN_IS_PRIVATE" != true ]; then
+            GH_TOKEN="$OWN_TOKEN" gh release create "$tag" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Aruna POS ${tag#v}" \
+              --notes "$notes"
+          fi

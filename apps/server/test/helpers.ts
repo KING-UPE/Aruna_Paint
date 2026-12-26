@@ -21,7 +21,7 @@ export const testConfig: AppConfig = {
   disableSchedulers: true,
   syncKey: '',
   installDir: '',
-  updateRepo: 'KING-UPE/Aruna_Paint',
+  updateRepo: 'KING-UPE/aruna-pos-releases',
 };
 
 export async function createTestApp(

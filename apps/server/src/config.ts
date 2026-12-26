@@ -33,7 +33,10 @@ export interface AppConfig {
    * installs software updates itself; empty everywhere else.
    */
   installDir: string;
-  /** GitHub repository whose releases carry the shop installer ("owner/name"). */
+  /**
+   * Public GitHub repository whose releases carry the shop installer ("owner/name"). It holds only
+   * installers, so the code can live in a private repository: shops download without signing in.
+   */
   updateRepo: string;
 }
 
@@ -60,7 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     disableSchedulers: env.DISABLE_SCHEDULERS === '1',
     syncKey: env.SYNC_KEY ?? '',
     installDir: env.ARUNA_INSTALL_DIR ?? '',
-    updateRepo: env.UPDATE_REPO || 'KING-UPE/Aruna_Paint',
+    updateRepo: env.UPDATE_REPO || 'KING-UPE/aruna-pos-releases',
   };
 }
 

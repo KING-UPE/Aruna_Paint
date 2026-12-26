@@ -88,7 +88,7 @@ describe('software updates', () => {
     const again = await svc.checkAndDownload();
     // Only the API call again (answered 304): no manifest or installer download.
     expect(gh.calls.slice(first)).toEqual([
-      'https://api.github.com/repos/KING-UPE/Aruna_Paint/releases/latest',
+      'https://api.github.com/repos/KING-UPE/aruna-pos-releases/releases/latest',
     ]);
     expect(again).toMatchObject({ available: true, state: 'ready' });
     expect(again.latest?.version).toBe('1.1.0');
